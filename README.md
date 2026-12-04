@@ -208,6 +208,30 @@ The encryption password is resolved in order:
 - The master password (`S_KEY`) is stripped from injected subprocess environments
 - No daemon, no network, no SSH keys, no keychain dependency
 
+## SecretSpec provider
+
+`s` implements the [SecretSpec](https://secretspec.dev/) external provider protocol
+(`secretspec.provider/1`, SecretSpec 0.21+). Register `s` once:
+
+```bash
+s provider register             # writes s.secretspec.json in SecretSpec's providers.d
+```
+
+Then use `s://` (or a custom file path such as `s://.senv.prod` or `s:///abs/path/.senv`)
+in `secretspec.toml` or via `--provider`:
+
+```bash
+secretspec set --provider s:// API_KEY
+secretspec run --provider s:// -- ./app
+secretspec init --from s://
+```
+
+In provider mode:
+
+- Store paths are resolved strictly from the provider URI and SecretSpec's project base directory (`S_FILE` is not honored).
+- Passwords can be supplied via SecretSpec's credential broker (`secretspec config provider login` or a provider alias `credentials = { password = ... }`), `S_KEY_COMMAND`, or `S_KEY`.
+- Unsafe environment variable names (`PATH`, `LD_PRELOAD`, `S_KEY`, etc.) and mismatched store passwords are rejected.
+
 ## Install
 
 Every [release](https://github.com/tobi/s/releases) ships prebuilt binaries —

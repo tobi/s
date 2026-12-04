@@ -12,6 +12,7 @@
 //       headers:
 //         Authorization: "Bearer $API_KEY"
 
+mod provider;
 mod scrub;
 mod store;
 
@@ -23,7 +24,7 @@ use std::process::{Command, Stdio};
 use anyhow::{anyhow, bail, Context, Result};
 use zeroize::Zeroizing;
 
-const STORE_FILE: &str = ".senv";
+pub(crate) const STORE_FILE: &str = ".senv";
 const REDACTED: &str = "[REDACTED]";
 
 const AGENT_SKILL: &str = r#"---
@@ -162,6 +163,13 @@ fn run() -> Result<()> {
         return Ok(());
     }
 
+    // SecretSpec invokes external providers as `<executable> provider` with
+    // private stdio pipes. Dispatch before `check_hook()` so nothing touches
+    // git or writes diagnostics to stderr before the IPC handshake.
+    if args.as_slice() == ["provider"] {
+        return provider::run_server();
+    }
+
     // Verify git hook exists (if in a git repo with .senv)
     check_hook();
 
@@ -211,6 +219,7 @@ fn run() -> Result<()> {
         "scan" => cmd_scan(&args[1..]),
         "history" => cmd_history(&args[1..]),
         "rollback" => cmd_rollback(&args[1..]),
+        "provider" => provider::cmd_provider_manage(&args[1..]),
         "help" | "-h" | "--help" => {
             print_usage();
             Ok(())
@@ -278,6 +287,11 @@ scanning:
 setup:
   s init                        create .senv, ignore it, install pre-commit hook
   s init --git                  create .senv eligible for Git tracking
+
+secretspec:
+  s provider                    run as a SecretSpec external provider (stdio IPC)
+  s provider register           register `s` in SecretSpec's providers.d
+  s provider unregister         remove SecretSpec provider registration
 
 store location:
   ./.senv                       project-local store (the only store)
@@ -461,7 +475,7 @@ fn decrypt_from_keys(
 /// program runs. A store that can set `LD_PRELOAD` is a store that can execute
 /// arbitrary code in every command `s` wraps, so the name is refused at both
 /// ends: on the way in (`set`, `import`) and again at injection.
-fn is_unsafe_env_name(k: &str) -> bool {
+pub(crate) fn is_unsafe_env_name(k: &str) -> bool {
     if k.starts_with("LD_") || k.starts_with("DYLD_") {
         return true;
     }
@@ -520,21 +534,30 @@ fn ensure_password_matches_store(pw: &str, exclude: &str) -> Result<()> {
     );
 }
 
-/// Get the password from S_KEY_COMMAND, S_KEY, or a TTY prompt.
+/// Get the password from `S_KEY_COMMAND` or `S_KEY` (no TTY prompt).
 /// Wrapped in `Zeroizing` so the password is wiped from memory on drop.
-fn get_password() -> Result<Zeroizing<String>> {
+pub(crate) fn resolve_env_password() -> Result<Option<Zeroizing<String>>> {
     // S_KEY_COMMAND is the explicit command form. When it is set, S_KEY is
     // not interpreted (its `!` prefix is never executed), giving an escape
     // hatch for a literal password that starts with `!`.
     if let Ok(cmd) = std::env::var("S_KEY_COMMAND") {
         if !cmd.is_empty() {
-            return Ok(Zeroizing::new(run_password_command(&cmd)?));
+            return Ok(Some(Zeroizing::new(run_password_command(&cmd)?)));
         }
     }
     if let Ok(val) = std::env::var("S_KEY") {
         if !val.is_empty() {
-            return Ok(Zeroizing::new(resolve_cli_value(&val)?));
+            return Ok(Some(Zeroizing::new(resolve_cli_value(&val)?)));
         }
+    }
+    Ok(None)
+}
+
+/// Get the password from S_KEY_COMMAND, S_KEY, or a TTY prompt.
+/// Wrapped in `Zeroizing` so the password is wiped from memory on drop.
+fn get_password() -> Result<Zeroizing<String>> {
+    if let Some(pw) = resolve_env_password()? {
+        return Ok(pw);
     }
     let pw = rpassword::prompt_password("s password: ").context("reading password from TTY")?;
     Ok(Zeroizing::new(pw))
